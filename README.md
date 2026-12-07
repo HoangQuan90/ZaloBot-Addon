@@ -44,7 +44,7 @@ Chọn **một** trong hai đường dưới đây.
 **Bước 3.** Dán đường dẫn này rồi **Add**:
 
 ```
-https://github.com/HoangQuan90/has-addons
+https://github.com/HoangQuan90/ZaloBot-Addon
 ```
 
 **Bước 4.** Nhấn F5 để tải lại trang, tìm **Zalo Bot** → **Install**. Lần đầu
