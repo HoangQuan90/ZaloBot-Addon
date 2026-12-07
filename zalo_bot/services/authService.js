@@ -132,8 +132,90 @@ const initUserFile = () => {
   }
 };
 
+// Đồng bộ MỘT LẦN mật khẩu admin được entrypoint ghi trong THONG-TIN-DANG-NHAP.txt.
+// Chỉ sửa hash của đúng tài khoản admin; giữ nguyên mọi user khác và sao lưu
+// users.json trước khi ghi. Fingerprint SHA-256 chỉ dùng làm dấu phiên bản,
+// không lưu mật khẩu thô. Khi người dùng đổi mật khẩu trên UI, file info không
+// đổi nên lần khởi động sau sẽ KHÔNG ghi đè mật khẩu mới.
+function syncAdminPasswordFromInfoFile() {
+  const dataDir = getDataDirectory();
+  const infoPath = path.join(dataDir, 'THONG-TIN-DANG-NHAP.txt');
+  const markerPath = path.join(dataDir, '.admin_password_sync_v1');
+
+  try {
+    if (!fs.existsSync(infoPath) || !fs.existsSync(userFilePath)) return;
+
+    const info = fs.readFileSync(infoPath, 'utf8');
+    const passwordMatch = info.match(/^Mat khau\s*:\s*(.*?)\s*$/mi);
+    if (!passwordMatch || !passwordMatch[1]) {
+      console.warn('[AUTH] Không tìm thấy dòng mật khẩu hợp lệ trong THONG-TIN-DANG-NHAP.txt; bỏ qua đồng bộ.');
+      return;
+    }
+
+    const usernameMatch = info.match(/^Tai khoan\s*:\s*(.*?)\s*$/mi);
+    const username = String(usernameMatch?.[1] || _adminUsername()).trim();
+    const password = passwordMatch[1];
+    if (!username || !password) return;
+
+    const fingerprint = crypto.createHash('sha256').update(password, 'utf8').digest('hex');
+    try {
+      if (fs.readFileSync(markerPath, 'utf8').trim() === fingerprint) {
+        console.log('[AUTH] Mật khẩu admin trong tệp thông tin đã được đồng bộ trước đó; không thay đổi users.json.');
+        return;
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+
+    const users = JSON.parse(fs.readFileSync(userFilePath, 'utf8'));
+    if (!Array.isArray(users)) throw new Error('users.json không có định dạng danh sách');
+
+    const adminIndex = users.findIndex((user) =>
+      user && user.username === username && user.role === 'admin'
+    );
+    if (adminIndex === -1) {
+      console.warn('[AUTH] Không tìm thấy đúng tài khoản admin trong users.json; giữ nguyên dữ liệu và bỏ qua đồng bộ.');
+      return;
+    }
+
+    // Sao lưu nguyên trạng trước khi thay đổi. COPYFILE_EXCL tránh ghi đè bản sao lưu.
+    const backupPath = path.join(
+      dataDir,
+      `users.json.backup-admin-sync-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.json`,
+    );
+    fs.copyFileSync(userFilePath, backupPath, fs.constants.COPYFILE_EXCL);
+    fs.chmodSync(backupPath, 0o600);
+
+    const salt = crypto.randomBytes(16).toString('hex');
+    users[adminIndex] = {
+      ...users[adminIndex],
+      salt,
+      hash: _hash(password, salt, PBKDF2_ITERS),
+      iterations: PBKDF2_ITERS,
+    };
+    writeJsonAtomicSync(userFilePath, users);
+
+    // Chỉ đánh dấu sau khi users.json đã được ghi thành công.
+    const markerTemp = `${markerPath}.${process.pid}.tmp`;
+    try {
+      fs.writeFileSync(markerTemp, `${fingerprint}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+      fs.renameSync(markerTemp, markerPath);
+    } finally {
+      if (fs.existsSync(markerTemp)) {
+        try { fs.unlinkSync(markerTemp); } catch { /* best effort */ }
+      }
+    }
+
+    console.log('[AUTH] Đã đồng bộ mật khẩu admin từ THONG-TIN-DANG-NHAP.txt.');
+    console.log(`[AUTH] Bản sao lưu users.json: ${path.basename(backupPath)}`);
+  } catch (error) {
+    // Không làm server mất khả năng khởi động; tuyệt đối không log mật khẩu/hash.
+    console.error('[AUTH] Đồng bộ mật khẩu admin thất bại; dữ liệu gốc được giữ lại:', error.message);
+  }
+}
 // Khởi tạo file người dùng
 initUserFile();
+syncAdminPasswordFromInfoFile();
 
 // Đọc dữ liệu người dùng từ file
 const getUsers = () => {
